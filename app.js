@@ -11,7 +11,7 @@ function show(tab){document.querySelectorAll('main section').forEach(s=>s.hidden
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.tab));
 function render(){
  const s=DATA.synthesis||{};
- document.getElementById('tab-strategy').innerHTML=`<div class="card"><span class="tag">종합 · ${esc(s.stance||'')}</span><h2>${esc(s.headline||'')}</h2><p>투자전략은 채널 종합 전용입니다. 채널별 상세는 브리핑 탭에서 확인하세요.</p><h3>공통 신호</h3><ul>${list(s.keyPoints)}</ul><h3>엇갈림</h3><ul>${list(s.divergence)}</ul><h3>오늘의 행동 기준</h3><ul>${list(s.strategy)}</ul><h3>오늘 볼 것</h3><ul>${list(s.watchList)}</ul><h3>리스크</h3><ul>${list(s.risks)}</ul><h3>확인 필요</h3><ul>${list(s.confirmationNeeded)}</ul><h3>시장</h3><ul><li>코스피 <a href="https://finance.naver.com/sise/sise_index.naver?code=KOSPI" target="_blank" rel="noreferrer">네이버 금융에서 보기</a></li><li>코스닥 <a href="https://finance.naver.com/sise/sise_index.naver?code=KOSDAQ" target="_blank" rel="noreferrer">네이버 금융에서 보기</a></li><li>원/달러 <a href="https://finance.naver.com/marketindex/" target="_blank" rel="noreferrer">네이버 금융에서 보기</a></li></ul></div>`+DATA.briefings.map(b=>`<div class="card"><span class="tag">${esc(b.channelName)} · ${esc(b.stance)}</span><p><b>${esc(b.headline)}</b></p></div>`).join('');
+ document.getElementById('tab-strategy').innerHTML=`<div class="card"><span class="tag">종합 · ${esc(s.stance||'')}</span><h2>${esc(s.headline||'')}</h2><p><button id="voiceBtn" class="primary" onclick="speakBriefing()">음성으로 듣기</button></p><p>투자전략은 채널 종합 전용입니다. 채널별 상세는 브리핑 탭에서 확인하세요.</p><h3>공통 신호</h3><ul>${list(s.keyPoints)}</ul><h3>엇갈림</h3><ul>${list(s.divergence)}</ul><h3>오늘의 행동 기준</h3><ul>${list(s.strategy)}</ul><h3>오늘 볼 것</h3><ul>${list(s.watchList)}</ul><h3>리스크</h3><ul>${list(s.risks)}</ul><h3>확인 필요</h3><ul>${list(s.confirmationNeeded)}</ul><h3>시장</h3><ul><li>코스피 <a href="https://finance.naver.com/sise/sise_index.naver?code=KOSPI" target="_blank" rel="noreferrer">네이버 금융에서 보기</a></li><li>코스닥 <a href="https://finance.naver.com/sise/sise_index.naver?code=KOSDAQ" target="_blank" rel="noreferrer">네이버 금융에서 보기</a></li><li>원/달러 <a href="https://finance.naver.com/marketindex/" target="_blank" rel="noreferrer">네이버 금융에서 보기</a></li></ul></div>`+DATA.briefings.map(b=>`<div class="card"><span class="tag">${esc(b.channelName)} · ${esc(b.stance)}</span><p><b>${esc(b.headline)}</b></p></div>`).join('');
  document.getElementById('tab-briefing').innerHTML=`<div class="card"><h2>브리핑 — 채널별 상세</h2><div class="row">${DATA.channels.map(c=>`<button class="chip ${c.id===selected?'active':''}" onclick="selectChannel('${c.id}')">${esc(c.name)}</button>`).join('')}</div></div>`+DATA.briefings.filter(b=>!selected||b.channelId===selected).map(b=>`<div class="card"><span class="tag">${esc(b.channelName)} · ${esc(b.stance)}</span><h2>${esc(b.headline)}</h2><h3>요약</h3><ul>${list(b.summary)}</ul><h3>투자전략</h3><ul>${list(b.strategy)}</ul><h3>오늘 볼 것</h3><ul>${list(b.watchList)}</ul><h3>리스크</h3><ul>${list(b.risks)}</ul><h3>확인 필요</h3><ul>${list(b.confirmationNeeded)}</ul></div>`).join('')+`<div class="card"><h3>유튜브 채널 추가</h3><input id="chName" placeholder="채널 이름"><input id="chHandle" placeholder="핸들 (@...)"><input id="chId" placeholder="채널 ID (UC...)"><button class="primary" onclick="addChannel()">유튜브 채널 추가</button><p>이식용 버전은 브라우저에 저장됩니다. 자동 수집·전사는 백엔드 연결이 필요합니다.</p></div>`;
  document.getElementById('tab-videos').innerHTML=`<div class="card"><h2>영상</h2><input id="q" placeholder="영상 제목 검색" oninput="renderVideos()"><div id="videoList"></div></div>`;
  renderVideos();
@@ -37,4 +37,18 @@ function renderBoard(){
  const q=(document.getElementById('boardQ')?.value||'').toLowerCase();
  const posts=boardPosts().filter(p=>(boardCat==='전체'||p.cat===boardCat)&&(!q||(p.title+p.summary+p.src).toLowerCase().includes(q)));
  el.innerHTML=posts.length?posts.map(p=>`<div style="border-top:1px solid #ddd;padding:12px 0"><span class="tag">${esc(p.cat)}</span> <small>${esc(p.date)} · ${esc(p.src)}</small><p style="margin:6px 0"><b>${p.link?`<a href="${esc(p.link)}" target="_blank" rel="noreferrer">${esc(p.title)}</a>`:esc(p.title)}</b></p><p style="margin:0">${esc(p.summary)}</p></div>`).join(''):'<p>자료가 없습니다.</p>';
+}
+
+let speaking=false;
+function speakBriefing(){
+ if(!('speechSynthesis' in window)){alert('이 브라우저는 음성 읽기를 지원하지 않아요.');return;}
+ if(speaking){speechSynthesis.cancel();speaking=false;const b=document.getElementById('voiceBtn');if(b)b.textContent='음성으로 듣기';return;}
+ const s=DATA.synthesis||{};
+ const parts=[s.headline||'오늘의 투자전략','공통 신호입니다.',...(s.keyPoints||[]),'오늘의 행동 기준입니다.',...(s.strategy||[]),'리스크입니다.',...(s.risks||[])];
+ const text=parts.join('. ').replace(/- /g,'');
+ const u=new SpeechSynthesisUtterance(text);u.lang='ko-KR';u.rate=1.0;
+ const v=speechSynthesis.getVoices().find(v=>v.lang&&v.lang.startsWith('ko'));if(v)u.voice=v;
+ u.onend=()=>{speaking=false;const b=document.getElementById('voiceBtn');if(b)b.textContent='음성으로 듣기';};
+ speaking=true;const b=document.getElementById('voiceBtn');if(b)b.textContent='음성 정지';
+ speechSynthesis.speak(u);
 }
