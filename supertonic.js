@@ -46,7 +46,10 @@
   var SUPERTONIC_TOTAL_MB = Math.round(SUPERTONIC_TOTAL_BYTES / 1000000);
 
   var CACHE_NAME = "dodam-supertonic-v1";
-  var TOTAL_STEP = 8;
+  /* 스텝을 줄이면 합성이 그만큼 빨라진다. 휴대폰 단일 스레드 WASM에서는
+     8스텝 합성이 실시간보다 몇 배 느려 첫 소리까지 오래 걸리므로 5스텝으로
+     낮춰 속도와 자연스러움의 균형을 맞춘다. */
+  var TOTAL_STEP = 5;
 
   var enginePromise = null;
   var voiceStyleCache = new Map();
@@ -124,10 +127,11 @@
     var ort = await import(ortUrl);
     ort.env.wasm.wasmPaths =
       "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.23.2/dist/";
-    ort.env.wasm.numThreads =
-      typeof SharedArrayBuffer !== "undefined"
-        ? Math.min(4, navigator.hardwareConcurrency || 1)
-        : 1;
+    /* GitHub Pages는 COOP/COEP 헤더를 줄 수 없어 SharedArrayBuffer가
+       막혀 있고, 멀티스레드 워커 기동이 환경에 따라 멈출 수 있어
+       1로 고정한다. 대신 호출 쪽 타임아웃+브라우저 음성 폴백으로
+       소리가 반드시 나게 보장한다. */
+    ort.env.wasm.numThreads = 1;
 
     var cache = await openCache();
     var buffers = new Map();
@@ -162,7 +166,10 @@
       new TextDecoder().decode(buffers.get("unicode_indexer.json"))
     );
 
-    /* WebGPU가 되면 우선 쓰고, 양자화 연산이 안 맞으면 WASM으로 다시 연다. */
+    /* WebGPU가 되면 우선 쓴다(휴대폰에서 실시간 합성이 가능한 유일한 경로).
+     Android에서 WebGPU 세션 생성이 멈추거나 양자화 연산이 안 맞으면
+     호출 쪽 타임아웃이 브라우저 음성으로 폴백시키고, 세션 생성 자체가
+     거부되면 아래 WASM으로 다시 연다. */
     var providerSets =
       "gpu" in navigator ? [["webgpu", "wasm"], ["wasm"]] : [["wasm"]];
     var lastError = null;

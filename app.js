@@ -56,6 +56,9 @@ let voiceSynthRate=1;
 let voiceBaseRate=1;
 let voicePlayedCount=0;
 let voiceAudioUnlocked=false;
+let voiceStageTimer=null; /* 단계별 경과 시간 문구 갱신 타이머 */
+let voiceSupertonicSlow=false; /* 이 기기에서 타임아웃이 나면 다음 재생은 바로 브라우저 음성 */
+let voiceFallbackFrom=null; /* 큐가 비면 이 조각부터 브라우저 음성으로 이어 읽기 */
 let voiceChunks=[];
 let voicePreset=(()=>{try{const s=localStorage.getItem('dodam-voice-preset');return (window.Supertonic?.voices||[]).some(v=>v.id===s)?s:'F1';}catch{return 'F1';}})();
 let voiceRate=(()=>{try{const s=Number(localStorage.getItem('dodam-voice-rate'));return VOICE_RATES.includes(s)?s:1;}catch{return 1;}})();
@@ -162,10 +165,10 @@ function voiceChunksWithPause(){
  if(out.length)out[out.length-1].pauseAfter=0;
  /* 첫 조각은 짧게: 합성이 길어지면 탭 권한이 만료돼 재생이 막힐 수 있어
     첫 소리를 빨리 낸다. */
- if(out.length&&out[0].text.length>50){
+ if(out.length&&out[0].text.length>36){
   const text=out[0].text;
-  let cut=text.lastIndexOf('. ',50);
-  cut=cut>=15?cut+1:text.lastIndexOf(' ',50);
+  let cut=text.lastIndexOf('. ',36);
+  cut=cut>=15?cut+1:text.lastIndexOf(' ',36);
   if(cut>=15&&cut<text.length-5){
    const rest=text.slice(cut).trim();
    out[0]={text:text.slice(0,cut).trim(),pauseAfter:160};
@@ -195,10 +198,27 @@ function pickKoreanVoice(){
 }
 function voiceEl(id){return document.getElementById(id);}
 function setVoiceStatus(msg){const el=voiceEl('voiceStatus');if(el)el.textContent=msg||'';}
+/* 합성/엔진 로드가 휴대폰에서 끝나지 않으면 영원히 멈춘 것처럼 보이므로
+   타임아웃을 걸어 브라우저 음성 폴백으로 반드시 소리가 나게 한다. */
+function voiceWithTimeout(promise,ms,label){
+ return Promise.race([promise,new Promise((_,reject)=>setTimeout(()=>reject(new Error(label)),ms))]);
+}
+function stopVoiceStageTicker(){if(voiceStageTimer){clearInterval(voiceStageTimer);voiceStageTimer=null;}}
+/* 지금 뭘 하는 중인지 경과 초와 함께 계속 보여준다. */
+function startVoiceStageTicker(session,makeMsg){
+ stopVoiceStageTicker();
+ const t0=Date.now();
+ const tick=()=>{
+  if(voiceSession!==session||voiceState==='idle'||voiceState==='paused')return;
+  setVoiceStatus(makeMsg(Math.round((Date.now()-t0)/1000)));
+ };
+ tick();
+ voiceStageTimer=setInterval(tick,1000);
+}
 function updateVoiceUI(){
  const btn=voiceEl('voiceBtn'),pause=voiceEl('voicePauseBtn'),stop=voiceEl('voiceStopBtn'),confirm=voiceEl('voiceConfirm');
  if(!btn)return;
- btn.textContent=voiceState==='paused'?'이어서 듣기':(voiceState==='playing'||voiceState==='loading')?'음성 재생 중…':'음성으로 듣기';
+ btn.textContent=voiceState==='paused'?'이어서 듣기':voiceState==='loading'?'음성 준비 중…':voiceState==='playing'?'음성 재생 중…':'음성으로 듣기';
  btn.disabled=(voiceState==='playing'||voiceState==='loading'||voiceState==='confirm');
  if(pause){pause.hidden=!(voiceState==='playing'||voiceState==='paused');pause.textContent=voiceState==='paused'?'재개':'일시정지';}
  if(stop)stop.hidden=voiceState==='idle';
@@ -237,6 +257,7 @@ function unlockVoiceAudio(){
 function clearVoiceQueue(){for(const item of voiceQueue)URL.revokeObjectURL(item.url||item);voiceQueue=[];}
 function voiceStop(){
  voiceSession+=1;voiceSynthDone=true;clearVoiceQueue();voiceAudioBusy=false;
+ stopVoiceStageTicker();voiceFallbackFrom=null;
  if(voiceAudio){voiceAudio.pause();voiceAudio.removeAttribute('src');voiceAudio.load();}
  if('speechSynthesis' in window)speechSynthesis.cancel();
  const prog=voiceEl('voiceProgress');if(prog)prog.hidden=true;
@@ -271,15 +292,16 @@ function speakVoiceFrom(index,session){
  };
  speechSynthesis.speak(u);
 }
-function playBrowserVoice(){
+function playBrowserVoice(startIndex){
  if(!('speechSynthesis' in window)){setVoiceStatus('이 브라우저는 음성 읽기를 지원하지 않아요.');voiceState='idle';updateVoiceUI();return;}
  voiceChunks=voiceChunksWithPause().map(c=>c.text);
  if(!voiceChunks.length){setVoiceStatus('읽을 브리핑 내용이 아직 없어요.');voiceState='idle';updateVoiceUI();return;}
  voiceEngine='browser';
+ stopVoiceStageTicker();voiceFallbackFrom=null;
  const session=++voiceSession;
  speechSynthesis.cancel();
  voiceState='playing';updateVoiceUI();
- setTimeout(()=>{if(voiceSession===session)speakVoiceFrom(0,session);},60);
+ setTimeout(()=>{if(voiceSession===session)speakVoiceFrom(startIndex||0,session);},60);
 }
 /* ---- Supertonic-3 (우선 엔진) ---- */
 function playNextVoiceChunk(session){
@@ -288,7 +310,9 @@ function playNextVoiceChunk(session){
  const next=voiceQueue.shift();
  if(!next){
   voiceAudioBusy=false;
-  if(voiceSynthDone){setVoiceStatus('');voiceState='idle';updateVoiceUI();}
+  if(voiceSynthDone&&voiceFallbackFrom!==null){const from=voiceFallbackFrom;voiceFallbackFrom=null;
+   setVoiceStatus('다음 음성 만들기가 오래 걸려 브라우저 음성으로 이어서 재생해요.');playBrowserVoice(from);}
+  else if(voiceSynthDone){setVoiceStatus('');voiceState='idle';updateVoiceUI();}
   else setVoiceStatus('다음 문장 음성을 만드는 중이에요…');
   return;
  }
@@ -324,19 +348,35 @@ async function startSupertonicVoice(){
  voiceSynthDone=false;voiceBaseRate=voiceRate;voiceSynthRate=voiceRate*0.95;voicePlayedCount=0;clearVoiceQueue();
  voiceState='loading';updateVoiceUI();
  const prog=voiceEl('voiceProgress'),fill=voiceEl('voiceBarFill'),ptext=voiceEl('voiceProgressText');
- setVoiceStatus(voiceModelCached?'Supertonic 음성을 준비하는 중이에요…':`Supertonic 모델(약 ${window.Supertonic.totalMB}MB)을 받는 중이에요…`);
+ let downloadPct=0,downloadMB=0,enginePhase=voiceModelCached?'prepare':'download';
+ startVoiceStageTicker(session,sec=>enginePhase==='download'
+  ?`Supertonic 모델 받는 중이에요… ${downloadMB}MB / ${window.Supertonic.totalMB}MB (${downloadPct}%, ${sec}초)`
+  :`Supertonic 엔진 준비 중이에요… (${sec}초)`);
  try{
-  await window.Supertonic.ensure(p=>{
-   if(voiceSession!==session)return;
-   if(prog&&p.phase==='download'&&!p.fromCache){
-    prog.hidden=false;
-    const pct=p.totalBytes?Math.min(100,Math.round(p.loadedBytes/p.totalBytes*100)):0;
-    if(fill)fill.style.width=pct+'%';
-    if(ptext)ptext.textContent=`모델 다운로드 중 ${(p.loadedBytes/1000000).toFixed(1)}MB / ${(p.totalBytes/1000000).toFixed(0)}MB (${pct}%)`;
-   }else if(p.phase==='prepare'){
-    if(prog)prog.hidden=true;
-    setVoiceStatus('Supertonic 음성을 준비하는 중이에요…');
-   }
+  /* 다운로드가 30초간 진전이 없거나 엔진 준비가 45초를 넘으면
+     멈춘 것으로 보고 브라우저 음성으로 폴백한다. */
+  let lastProgress=Date.now();
+  let prepareAt=voiceModelCached?Date.now():null;
+  await new Promise((resolve,reject)=>{
+   const iv=setInterval(()=>{
+    const now=Date.now();
+    if(prepareAt&&now-prepareAt>45000){clearInterval(iv);reject(new Error('engine-timeout'));}
+    else if(!prepareAt&&now-lastProgress>30000){clearInterval(iv);reject(new Error('download-stall'));}
+   },1000);
+   window.Supertonic.ensure(p=>{
+    if(voiceSession!==session)return;
+    lastProgress=Date.now();
+    if(p.phase==='download'&&!p.fromCache){
+     enginePhase='download';
+     downloadPct=p.totalBytes?Math.min(100,Math.round(p.loadedBytes/p.totalBytes*100)):0;
+     downloadMB=(p.loadedBytes/1000000).toFixed(1);
+     if(prog){prog.hidden=false;if(fill)fill.style.width=downloadPct+'%';
+      if(ptext)ptext.textContent=`모델 다운로드 중 ${downloadMB}MB / ${(p.totalBytes/1000000).toFixed(0)}MB (${downloadPct}%)`;}
+    }else if(p.phase==='prepare'){
+     enginePhase='prepare';if(!prepareAt)prepareAt=Date.now();
+     if(prog)prog.hidden=true;
+    }
+   }).then(v=>{clearInterval(iv);resolve(v);},e=>{clearInterval(iv);reject(e);});
   });
   if(voiceSession!==session)return;
   voiceModelCached=true;
@@ -350,22 +390,44 @@ async function startSupertonicVoice(){
     await new Promise(r=>setTimeout(r,300));
    }
    if(voiceSession!==session)return;
-   if(voiceState!=='paused')setVoiceStatus(`음성 만드는 중 ${i+1}/${chunks.length}`);
-   const {wav,sampleRate}=await window.Supertonic.synthesize(chunks[i].text,voicePreset,voiceSynthRate);
+   startVoiceStageTicker(session,sec=>i===0
+    ?`첫 음성 만드는 중이에요… (${sec}초)`
+    :`음성 만드는 중 ${i+1}/${chunks.length} (${sec}초)`);
+   let synthResult;
+   try{
+    synthResult=await voiceWithTimeout(
+     window.Supertonic.synthesize(chunks[i].text,voicePreset,voiceSynthRate),
+     35000,'synth-timeout');
+   }catch(synthError){
+    if(voiceSession!==session)return;
+    if(!started)throw synthError;
+    /* 이미 재생이 시작됐으면 큐에 남은 조각까지 틀고,
+       이 조각부터 브라우저 음성으로 이어 읽는다. */
+    voiceSupertonicSlow=true;
+    voiceFallbackFrom=i;
+    break;
+   }
+   const {wav,sampleRate}=synthResult;
    if(voiceSession!==session)return;
    voiceQueue.push({url:URL.createObjectURL(window.Supertonic.wavBlob(trimWavSilence(wav,sampleRate),sampleRate)),pauseAfter:chunks[i].pauseAfter});
    if(!started){started=true;voiceState='playing';updateVoiceUI();playNextVoiceChunk(session);}
    else if(!voiceAudioBusy&&voiceState==='playing')playNextVoiceChunk(session);
   }
   voiceSynthDone=true;
-  if(voiceSession===session)setVoiceStatus('');
-  if(voiceSession===session&&voiceState==='playing'&&!voiceAudioBusy&&voiceQueue.length>0)playNextVoiceChunk(session);
+  stopVoiceStageTicker();
+  if(voiceSession===session&&voiceFallbackFrom===null)setVoiceStatus('');
+  if(voiceSession===session&&voiceState==='playing'&&!voiceAudioBusy)playNextVoiceChunk(session);
  }catch(e){
   if(voiceSession!==session)return;
   voiceSynthDone=true;
+  stopVoiceStageTicker();
   if(prog)prog.hidden=true;
+  const timedOut=/timeout|stall/.test(String(e&&e.message||''));
+  if(timedOut)voiceSupertonicSlow=true;
   if('speechSynthesis' in window){
-   setVoiceStatus('Supertonic 음성을 불러오지 못해 브라우저 음성으로 재생해요. 네트워크와 저장 공간을 확인하고 다시 시도할 수 있어요.');
+   setVoiceStatus(timedOut
+    ?'Supertonic 음성 준비가 오래 걸려 브라우저 음성으로 재생해요.'
+    :'Supertonic 음성을 불러오지 못해 브라우저 음성으로 재생해요. 네트워크와 저장 공간을 확인하고 다시 시도할 수 있어요.');
    playBrowserVoice();
   }else{
    setVoiceStatus('Supertonic 음성을 불러오지 못했어요. 네트워크를 확인하고 다시 눌러주세요.');
@@ -382,6 +444,7 @@ function voicePlay(){
   if(voiceState==='playing'||voiceState==='loading'){setVoiceStatus('음성을 준비하고 있어요. 잠시만 기다려주세요.');return;}
   if(voiceState==='confirm'){setVoiceStatus('아래에서 모델을 받을지 선택해주세요.');return;}
   if(!window.Supertonic){playBrowserVoice();return;}
+  if(voiceSupertonicSlow){setVoiceStatus('이 기기에서는 Supertonic 음성이 오래 걸려 브라우저 음성으로 재생해요.');playBrowserVoice();return;}
   if(!voiceModelCached&&!voiceConsented){
    voiceState='confirm';updateVoiceUI();
    const t=voiceEl('voiceConfirmText');
