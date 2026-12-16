@@ -53,6 +53,9 @@ let voiceQueue=[];
 let voiceSynthDone=true;
 let voiceAudioBusy=false;
 let voiceSynthRate=1;
+let voiceBaseRate=1;
+let voicePlayedCount=0;
+let voiceAudioUnlocked=false;
 let voiceChunks=[];
 let voicePreset=(()=>{try{const s=localStorage.getItem('dodam-voice-preset');return (window.Supertonic?.voices||[]).some(v=>v.id===s)?s:'F1';}catch{return 'F1';}})();
 let voiceRate=(()=>{try{const s=Number(localStorage.getItem('dodam-voice-rate'));return VOICE_RATES.includes(s)?s:1;}catch{return 1;}})();
@@ -157,6 +160,18 @@ function voiceChunksWithPause(){
   chunks.forEach((text,i)=>out.push({text,pauseAfter:i===chunks.length-1?450:160}));
  }
  if(out.length)out[out.length-1].pauseAfter=0;
+ /* 첫 조각은 짧게: 합성이 길어지면 탭 권한이 만료돼 재생이 막힐 수 있어
+    첫 소리를 빨리 낸다. */
+ if(out.length&&out[0].text.length>50){
+  const text=out[0].text;
+  let cut=text.lastIndexOf('. ',50);
+  cut=cut>=15?cut+1:text.lastIndexOf(' ',50);
+  if(cut>=15&&cut<text.length-5){
+   const rest=text.slice(cut).trim();
+   out[0]={text:text.slice(0,cut).trim(),pauseAfter:160};
+   out.splice(1,0,{text:rest,pauseAfter:160});
+  }
+ }
  return out;
 }
 function splitSupertonicChunk(segment){return chunkSentences([segment]);}
@@ -199,12 +214,25 @@ function updateVoiceUI(){
 function voicePresetChange(v){voicePreset=v;try{localStorage.setItem('dodam-voice-preset',v);}catch{}}
 function voiceRateChange(r){
  voiceRate=r;try{localStorage.setItem('dodam-voice-rate',String(r));}catch{}
- if(voiceAudio&&voiceEngine==='supertonic'){voiceAudio.preservesPitch=true;voiceAudio.playbackRate=r/(voiceSynthRate/0.95);}
+ if(voiceAudio&&voiceEngine==='supertonic'){voiceAudio.preservesPitch=true;voiceAudio.playbackRate=r/voiceBaseRate;}
  updateVoiceUI();
 }
 function getVoiceAudio(){
- if(!voiceAudio){voiceAudio=new Audio();voiceAudio.preload='auto';}
+ if(!voiceAudio){voiceAudio=new Audio();voiceAudio.preload='auto';voiceAudio.preservesPitch=true;}
  return voiceAudio;
+}
+/* 탭 직후 무음 파형을 한 번 재생해 오디오 요소를 잠금 해제한다.
+   합성이 오래 걸려도 이후 play()가 자동재생 정책에 막히지 않게 한다. */
+function unlockVoiceAudio(){
+ if(voiceAudioUnlocked||!window.Supertonic)return;
+ try{
+  const audio=getVoiceAudio();
+  if(voiceAudioBusy)return;
+  const url=URL.createObjectURL(window.Supertonic.wavBlob(new Float32Array(2205),44100));
+  audio.src=url;
+  const done=()=>{URL.revokeObjectURL(url);};
+  audio.play().then(()=>{voiceAudioUnlocked=true;audio.pause();done();}).catch(done);
+ }catch(e){}
 }
 function clearVoiceQueue(){for(const item of voiceQueue)URL.revokeObjectURL(item.url||item);voiceQueue=[];}
 function voiceStop(){
@@ -246,7 +274,7 @@ function speakVoiceFrom(index,session){
 function playBrowserVoice(){
  if(!('speechSynthesis' in window)){setVoiceStatus('이 브라우저는 음성 읽기를 지원하지 않아요.');voiceState='idle';updateVoiceUI();return;}
  voiceChunks=voiceChunksWithPause().map(c=>c.text);
- if(!voiceChunks.length)return;
+ if(!voiceChunks.length){setVoiceStatus('읽을 브리핑 내용이 아직 없어요.');voiceState='idle';updateVoiceUI();return;}
  voiceEngine='browser';
  const session=++voiceSession;
  speechSynthesis.cancel();
@@ -267,19 +295,33 @@ function playNextVoiceChunk(session){
  voiceAudioBusy=true;
  audio.src=next.url;
  audio.preservesPitch=true;
- audio.playbackRate=voiceRate/(voiceSynthRate/0.95);
- const advance=()=>{URL.revokeObjectURL(next.url);voiceAudioBusy=false;
+ audio.playbackRate=voiceRate/voiceBaseRate;
+ const advance=()=>{voicePlayedCount+=1;URL.revokeObjectURL(next.url);voiceAudioBusy=false;
   if(voiceSession!==session)return;
   if(next.pauseAfter&&voiceState==='playing')setTimeout(()=>{if(voiceSession===session&&voiceState==='playing')playNextVoiceChunk(session);},next.pauseAfter);
   else playNextVoiceChunk(session);};
  audio.onended=advance;
- audio.onerror=advance;
- audio.play().catch(()=>{if(voiceSession===session){voiceState='paused';updateVoiceUI();}});
+ audio.onerror=()=>{
+  URL.revokeObjectURL(next.url);voiceAudioBusy=false;
+  if(voiceSession!==session)return;
+  if(voicePlayedCount===0&&'speechSynthesis' in window){
+   setVoiceStatus('Supertonic 음성을 재생하지 못해 브라우저 음성으로 재생해요.');
+   playBrowserVoice();
+  }else playNextVoiceChunk(session);
+ };
+ audio.play().then(()=>{voiceAudioUnlocked=true;}).catch(()=>{
+  if(voiceSession!==session)return;
+  /* 자동재생이 막히면 조용히 멈추지 말고 이유와 다음 행동을 보여준다.
+     '이어서 듣기'를 누르면 탭 권한으로 바로 재생된다. */
+  voiceState='paused';
+  setVoiceStatus('브라우저가 자동 재생을 막았어요. 이어서 듣기를 눌러주세요.');
+  updateVoiceUI();
+ });
 }
 async function startSupertonicVoice(){
  voiceEngine='supertonic';
  const session=++voiceSession;
- voiceSynthDone=false;voiceSynthRate=voiceRate*0.95;clearVoiceQueue();
+ voiceSynthDone=false;voiceBaseRate=voiceRate;voiceSynthRate=voiceRate*0.95;voicePlayedCount=0;clearVoiceQueue();
  voiceState='loading';updateVoiceUI();
  const prog=voiceEl('voiceProgress'),fill=voiceEl('voiceBarFill'),ptext=voiceEl('voiceProgressText');
  setVoiceStatus(voiceModelCached?'Supertonic 음성을 준비하는 중이에요…':`Supertonic 모델(약 ${window.Supertonic.totalMB}MB)을 받는 중이에요…`);
@@ -308,7 +350,7 @@ async function startSupertonicVoice(){
     await new Promise(r=>setTimeout(r,300));
    }
    if(voiceSession!==session)return;
-   setVoiceStatus(`음성 만드는 중 ${i+1}/${chunks.length}`);
+   if(voiceState!=='paused')setVoiceStatus(`음성 만드는 중 ${i+1}/${chunks.length}`);
    const {wav,sampleRate}=await window.Supertonic.synthesize(chunks[i].text,voicePreset,voiceSynthRate);
    if(voiceSession!==session)return;
    voiceQueue.push({url:URL.createObjectURL(window.Supertonic.wavBlob(trimWavSilence(wav,sampleRate),sampleRate)),pauseAfter:chunks[i].pauseAfter});
@@ -332,23 +374,35 @@ async function startSupertonicVoice(){
  }
 }
 function voicePlay(){
- if(voiceState==='paused'){voicePauseToggle();return;}
- if(voiceState==='playing'||voiceState==='loading'||voiceState==='confirm')return;
- setVoiceStatus('');
- if(!window.Supertonic){playBrowserVoice();return;}
- if(!voiceModelCached&&!voiceConsented){
-  voiceState='confirm';updateVoiceUI();
-  const t=voiceEl('voiceConfirmText');
-  if(t)t.textContent=`자연스러운 Supertonic 음성을 쓰려면 처음 한 번만 모델(약 ${window.Supertonic.totalMB}MB)을 내려받아 기기에 보관해요. Wi-Fi에서 받는 것을 권장해요. 이후에는 오프라인에서도 읽을 수 있어요.`;
-  return;
+ /* 클릭 즉시 반응을 보여준다: 어떤 경로로 가든 상태 문구가 먼저 뜬다. */
+ setVoiceStatus('음성 준비 중이에요…');
+ try{
+  unlockVoiceAudio();
+  if(voiceState==='paused'){voicePauseToggle();return;}
+  if(voiceState==='playing'||voiceState==='loading'){setVoiceStatus('음성을 준비하고 있어요. 잠시만 기다려주세요.');return;}
+  if(voiceState==='confirm'){setVoiceStatus('아래에서 모델을 받을지 선택해주세요.');return;}
+  if(!window.Supertonic){playBrowserVoice();return;}
+  if(!voiceModelCached&&!voiceConsented){
+   voiceState='confirm';updateVoiceUI();
+   const t=voiceEl('voiceConfirmText');
+   if(t)t.textContent=`자연스러운 Supertonic 음성을 쓰려면 처음 한 번만 모델(약 ${window.Supertonic.totalMB}MB)을 내려받아 기기에 보관해요. Wi-Fi에서 받는 것을 권장해요. 이후에는 오프라인에서도 읽을 수 있어요.`;
+   setVoiceStatus('아래에서 모델을 받을지 선택해주세요.');
+   return;
+  }
+  startSupertonicVoice();
+ }catch(e){
+  if('speechSynthesis' in window){setVoiceStatus('Supertonic 음성을 시작하지 못해 브라우저 음성으로 재생해요.');playBrowserVoice();}
+  else{voiceState='idle';setVoiceStatus('음성을 시작하지 못했어요. 다시 눌러주세요.');updateVoiceUI();}
  }
- startSupertonicVoice();
 }
 function voiceConsentDownload(){
+ setVoiceStatus('음성 준비 중이에요…');
+ unlockVoiceAudio();
  voiceConsented=true;voiceState='idle';updateVoiceUI();
  startSupertonicVoice();
 }
 function voiceUseBrowser(){
+ setVoiceStatus('브라우저 음성으로 재생해요.');
  voiceState='idle';updateVoiceUI();
  playBrowserVoice();
 }
