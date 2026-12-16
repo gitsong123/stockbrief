@@ -8,3 +8,6 @@ html[data-theme="dark"] .chip{background:#1e1e1e;color:#eee;border-color:#444}
 html[data-theme="dark"] .chip.active{background:#eee;color:#111}
 html[data-theme="dark"] input,html[data-theme="dark"] select{background:#1e1e1e;color:#eee;border-color:#444}
 html[data-theme="dark"] a{color:#8ab4f8}
+.voicebox{margin:10px 0}.voice-main{flex:1;width:auto}.voice-opts{align-items:center;margin-top:8px}.voice-opts select{width:auto;padding:8px;margin:0}.voice-status{color:#666;font-size:13px;min-height:18px}.voice-bar{height:8px;background:#e3e3e3;border-radius:999px;overflow:hidden;margin-top:8px}#voiceBarFill{height:100%;width:0;background:#c0392b;transition:width .2s}
+html[data-theme="dark"] .voice-status{color:#aaa}
+html[data-theme="dark"] .voice-bar{background:#333}
