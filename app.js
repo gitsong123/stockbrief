@@ -58,33 +58,120 @@ let voicePreset=(()=>{try{const s=localStorage.getItem('dodam-voice-preset');ret
 let voiceRate=(()=>{try{const s=Number(localStorage.getItem('dodam-voice-rate'));return VOICE_RATES.includes(s)?s:1;}catch{return 1;}})();
 if(window.Supertonic)window.Supertonic.cached().then(c=>{voiceModelCached=c;}).catch(()=>{});
 
-function voiceSegments(){
- const s=DATA.synthesis||{};
- const clean=a=>items(a).map(x=>String(x).replace(/^- /,'').trim()).filter(Boolean);
- return [s.headline||'오늘의 투자전략','공통 신호입니다.',...clean(s.keyPoints),'오늘의 행동 기준입니다.',...clean(s.strategy),'리스크입니다.',...clean(s.risks)].filter(Boolean);
+/* 개조식을 말하기용 문장으로 바꾼다: 기호·약어 정규화, 자연스러운 종결,
+   채널 출처 괄호는 읽지 않음. 화면 개조식은 그대로 둔다. */
+function normalizeSpeechText(text){
+ let t=String(text||'').replace(/^- /,'').trim();
+ t=t.replace(/\(([^()]*)\)/g,(m,inner)=>{
+   const v=inner.trim();
+   if(!v||v.includes('기준'))return '';
+   if(/^[+-]?[\d.,]+\s*%$/.test(v))return ` ${v} `;
+   if(!v.includes(' ')&&v.includes('·'))return ''; /* 채널 출처 */
+   if(/^(알상무|체슬리|증시각도기|삼쩜삼)/.test(v))return '';
+   return `, ${v}, `;
+ });
+ t=t.replace(/(\d{4})-(\d{1,2})-(\d{1,2})/g,'$1년 $2월 $3일');
+ t=t.replace(/(\d[\d,.]*)\s*~\s*(\d[\d,.]*)/g,'$1에서 $2');
+ t=t.replace(/\+(\d[\d.]*)\s*%/g,'$1퍼센트 상승');
+ t=t.replace(/-(\d[\d.]*)\s*%/g,'$1퍼센트 하락');
+ t=t.replace(/(\d[\d.]*)\s*%/g,'$1퍼센트');
+ t=t.replace(/(\d),(?=\d{3}\b)/g,'$1');
+ t=t.replace(/\bKOSPI\b/gi,'코스피').replace(/\bKOSDAQ\b/gi,'코스닥')
+    .replace(/BOJ와/g,'일본은행과').replace(/BOJ는/g,'일본은행은').replace(/\bBOJ\b/g,'일본은행').replace(/\bAI\b/g,'에이아이')
+    .replace(/\bETF\b/g,'이티에프').replace(/\bTV\b/g,'티비')
+    .replace(/\bvs\.?\b/gi,'대');
+ t=t.replace(/원\s*[\/·]\s*달러/g,'원달러').replace(/·/g,', ').replace(/\s*[:：]\s*/g,', ')
+    .replace(/\s*[—–]\s*/g,', ').replace(/\//g,' ')
+    .replace(/["'“”‘’]/g,'').replace(/…/g,'')
+    .replace(/\s+/g,' ').replace(/\s+,/g,',').replace(/,\s*,/g,',')
+    .replace(/^\s*,\s*|\s*,\s*$/g,'').trim();
+ return t;
 }
-/* Supertonic은 한국어 조각이 길면 반복·누락이 늘어 110자 안으로 나눈다. */
-function splitSupertonicChunk(segment){
- if(segment.length<=110)return [segment];
- const parts=segment.split(/(?<=[,;])\s*/u).filter(Boolean);
+const SPEECH_ENDINGS=[
+ [/확인 필요$/,'확인이 필요합니다'],[/없음$/,'없습니다'],[/필요$/,'필요합니다'],
+ [/가능성$/,'가능성이 있습니다'],[/가능$/,'가능합니다'],[/유보$/,'유보합니다'],
+ [/보류$/,'보류합니다'],[/검토$/,'검토합니다'],[/경계$/,'경계합니다'],
+ [/확인$/,'확인합니다'],[/유지$/,'유지합니다'],[/약화$/,'약화될 수 있습니다'],
+ [/부담$/,'부담이 되고 있습니다'],[/변수$/,'변수가 되고 있습니다'],
+ [/구간$/,'구간입니다'],[/강세$/,'강세를 보이고 있습니다'],[/약세$/,'약세를 보이고 있습니다'],[/제공$/,'제공된 상태입니다'],[/연결$/,'연결됩니다'],
+ [/반영$/,'반영됐습니다'],[/지속$/,'지속되고 있습니다'],[/확산$/,'확산되고 있습니다'],
+];
+function ensureSpeechSentence(text){
+ const cleaned=normalizeSpeechText(text).replace(/[.!?。]+$/,'').trim();
+ if(!cleaned)return '';
+ for(const [pat,rep] of SPEECH_ENDINGS)if(pat.test(cleaned))return cleaned.replace(pat,rep)+'.';
+ if(/(다|요|죠|네|군|까)$/.test(cleaned))return cleaned+'.';
+ return cleaned+'입니다.';
+}
+/* 섹션 단위 문장 묶음. pause는 섹션 뒤 호흡(ms). */
+function voiceSections(){
+ const s=DATA.synthesis||{};
+ const clean=a=>items(a).map(ensureSpeechSentence).filter(Boolean);
+ const sections=[
+  {intro:'오늘의 투자전략 종합을 읽어드리겠습니다.',items:[ensureSpeechSentence(s.headline||'오늘의 투자전략')]},
+  {intro:'먼저, 채널들이 공통으로 보는 신호입니다.',items:clean(s.keyPoints)},
+  {intro:'다음으로, 채널 간에 엇갈리는 부분입니다.',items:clean(s.divergence)},
+  {intro:'오늘의 행동 기준입니다.',items:clean(s.strategy)},
+  {intro:'오늘 눈여겨볼 점입니다.',items:clean(s.watchList)},
+  {intro:'주의할 리스크입니다.',items:clean(s.risks)},
+  {intro:'아직 확인이 필요한 점입니다.',items:clean(s.confirmationNeeded)},
+  {intro:'',items:['이상 오늘의 투자전략 종합이었습니다.']},
+ ];
+ return sections.filter(sec=>sec.items.length);
+}
+function voiceSegments(){
+ return voiceSections().flatMap(sec=>[sec.intro,...sec.items].filter(Boolean));
+}
+/* 문장 단위 우선으로 60~100자 조각에 묶어 억양 리셋을 줄인다.
+   짧은 문장은 다음 문장과 합치고, 문장 중간 절단은 마지막 수단으로만. */
+function chunkSentences(sentences){
  const chunks=[];let current='';
- for(const part of parts){
-  if(current&&current.length+part.length+1>110){chunks.push(current.trim());current=part;}
-  else current=current?`${current} ${part}`:part;
-  while(current.length>110){chunks.push(current.slice(0,110).trim());current=current.slice(110);}
+ const flush=()=>{if(current.trim())chunks.push(current.trim());current='';};
+ for(const sentence of sentences){
+  if(sentence.length>110){
+   flush();
+   const parts=sentence.split(/(?<=[,;])\s*/u).filter(Boolean);let cur='';
+   for(const part of parts){
+    if(cur&&cur.length+part.length+1>100){chunks.push(cur.trim());cur=part;}
+    else cur=cur?`${cur} ${part}`:part;
+    while(cur.length>110){
+     let cut=cur.lastIndexOf(' ',100);if(cut<40)cut=100;
+     chunks.push(cur.slice(0,cut).trim());cur=cur.slice(cut).trim();
+    }
+   }
+   if(cur.trim())current=cur.trim();
+   continue;
+  }
+  if(current&&(current.length+sentence.length+1>100||current.length>=60)){flush();current=sentence;}
+  else current=current?`${current} ${sentence}`:sentence;
  }
- if(current.trim())chunks.push(current.trim());
+ flush();
  return chunks.filter(Boolean);
 }
+/* {text, pauseAfter} 목록: 섹션 사이 450ms, 그 외 160ms 호흡. */
+function voiceChunksWithPause(){
+ const out=[];
+ for(const sec of voiceSections()){
+  const sentences=[sec.intro,...sec.items].filter(Boolean);
+  const chunks=chunkSentences(sentences);
+  chunks.forEach((text,i)=>out.push({text,pauseAfter:i===chunks.length-1?450:160}));
+ }
+ if(out.length)out[out.length-1].pauseAfter=0;
+ return out;
+}
+function splitSupertonicChunk(segment){return chunkSentences([segment]);}
 function splitSpeechChunk(segment){
  if(segment.length<=190)return [segment];
- const parts=segment.split(/,\s*/u);const chunks=[];let current='';
- for(const part of parts){
-  if(current&&current.length+part.length+2>170){chunks.push(current);current=part;}
-  else current=current?`${current}, ${part}`:part;
- }
- if(current)chunks.push(current);
- return chunks;
+ return chunkSentences(segment.split(/(?<=[.!?])\s+/u).filter(Boolean));
+}
+/* 합성 파형 앞뒤 무음을 잘라 조각 사이 어색한 공백을 줄인다. */
+function trimWavSilence(wav,sampleRate){
+ const threshold=0.01,keep=Math.floor(sampleRate*0.05);
+ let start=0,end=wav.length;
+ while(start<end&&Math.abs(wav[start])<threshold)start++;
+ while(end>start&&Math.abs(wav[end-1])<threshold)end--;
+ if(end-start<sampleRate*0.1)return wav;
+ return wav.slice(Math.max(0,start-keep),Math.min(wav.length,end+keep));
 }
 function pickKoreanVoice(){
  const voices=speechSynthesis.getVoices();
@@ -112,14 +199,14 @@ function updateVoiceUI(){
 function voicePresetChange(v){voicePreset=v;try{localStorage.setItem('dodam-voice-preset',v);}catch{}}
 function voiceRateChange(r){
  voiceRate=r;try{localStorage.setItem('dodam-voice-rate',String(r));}catch{}
- if(voiceAudio&&voiceEngine==='supertonic')voiceAudio.playbackRate=r/voiceSynthRate;
+ if(voiceAudio&&voiceEngine==='supertonic'){voiceAudio.preservesPitch=true;voiceAudio.playbackRate=r/(voiceSynthRate/0.95);}
  updateVoiceUI();
 }
 function getVoiceAudio(){
  if(!voiceAudio){voiceAudio=new Audio();voiceAudio.preload='auto';}
  return voiceAudio;
 }
-function clearVoiceQueue(){for(const url of voiceQueue)URL.revokeObjectURL(url);voiceQueue=[];}
+function clearVoiceQueue(){for(const item of voiceQueue)URL.revokeObjectURL(item.url||item);voiceQueue=[];}
 function voiceStop(){
  voiceSession+=1;voiceSynthDone=true;clearVoiceQueue();voiceAudioBusy=false;
  if(voiceAudio){voiceAudio.pause();voiceAudio.removeAttribute('src');voiceAudio.load();}
@@ -146,7 +233,7 @@ function speakVoiceFrom(index,session){
  const chunk=voiceChunks[index];
  if(!chunk){if(voiceSession===session){voiceState='idle';setVoiceStatus('');updateVoiceUI();}return;}
  const u=new SpeechSynthesisUtterance(chunk);
- u.lang='ko-KR';u.rate=voiceRate;u.pitch=1;
+ u.lang='ko-KR';u.rate=voiceRate*0.95;u.pitch=1;
  const v=pickKoreanVoice();if(v)u.voice=v;
  u.onend=()=>{if(voiceSession===session)speakVoiceFrom(index+1,session);};
  u.onerror=e=>{
@@ -158,7 +245,7 @@ function speakVoiceFrom(index,session){
 }
 function playBrowserVoice(){
  if(!('speechSynthesis' in window)){setVoiceStatus('이 브라우저는 음성 읽기를 지원하지 않아요.');voiceState='idle';updateVoiceUI();return;}
- voiceChunks=voiceSegments().flatMap(splitSpeechChunk).filter(Boolean);
+ voiceChunks=voiceChunksWithPause().map(c=>c.text);
  if(!voiceChunks.length)return;
  voiceEngine='browser';
  const session=++voiceSession;
@@ -178,16 +265,21 @@ function playNextVoiceChunk(session){
   return;
  }
  voiceAudioBusy=true;
- audio.src=next;
- audio.playbackRate=voiceRate/voiceSynthRate;
- audio.onended=()=>{URL.revokeObjectURL(next);playNextVoiceChunk(session);};
- audio.onerror=()=>{URL.revokeObjectURL(next);playNextVoiceChunk(session);};
+ audio.src=next.url;
+ audio.preservesPitch=true;
+ audio.playbackRate=voiceRate/(voiceSynthRate/0.95);
+ const advance=()=>{URL.revokeObjectURL(next.url);voiceAudioBusy=false;
+  if(voiceSession!==session)return;
+  if(next.pauseAfter&&voiceState==='playing')setTimeout(()=>{if(voiceSession===session&&voiceState==='playing')playNextVoiceChunk(session);},next.pauseAfter);
+  else playNextVoiceChunk(session);};
+ audio.onended=advance;
+ audio.onerror=advance;
  audio.play().catch(()=>{if(voiceSession===session){voiceState='paused';updateVoiceUI();}});
 }
 async function startSupertonicVoice(){
  voiceEngine='supertonic';
  const session=++voiceSession;
- voiceSynthDone=false;voiceSynthRate=voiceRate;clearVoiceQueue();
+ voiceSynthDone=false;voiceSynthRate=voiceRate*0.95;clearVoiceQueue();
  voiceState='loading';updateVoiceUI();
  const prog=voiceEl('voiceProgress'),fill=voiceEl('voiceBarFill'),ptext=voiceEl('voiceProgressText');
  setVoiceStatus(voiceModelCached?'Supertonic 음성을 준비하는 중이에요…':`Supertonic 모델(약 ${window.Supertonic.totalMB}MB)을 받는 중이에요…`);
@@ -207,7 +299,7 @@ async function startSupertonicVoice(){
   if(voiceSession!==session)return;
   voiceModelCached=true;
   if(prog)prog.hidden=true;
-  const chunks=voiceSegments().flatMap(splitSupertonicChunk).filter(Boolean);
+  const chunks=voiceChunksWithPause();
   if(!chunks.length){voiceState='idle';updateVoiceUI();return;}
   let started=false;
   for(let i=0;i<chunks.length;i++){
@@ -217,9 +309,9 @@ async function startSupertonicVoice(){
    }
    if(voiceSession!==session)return;
    setVoiceStatus(`음성 만드는 중 ${i+1}/${chunks.length}`);
-   const {wav,sampleRate}=await window.Supertonic.synthesize(chunks[i],voicePreset,voiceSynthRate);
+   const {wav,sampleRate}=await window.Supertonic.synthesize(chunks[i].text,voicePreset,voiceSynthRate);
    if(voiceSession!==session)return;
-   voiceQueue.push(URL.createObjectURL(window.Supertonic.wavBlob(wav,sampleRate)));
+   voiceQueue.push({url:URL.createObjectURL(window.Supertonic.wavBlob(trimWavSilence(wav,sampleRate),sampleRate)),pauseAfter:chunks[i].pauseAfter});
    if(!started){started=true;voiceState='playing';updateVoiceUI();playNextVoiceChunk(session);}
    else if(!voiceAudioBusy&&voiceState==='playing')playNextVoiceChunk(session);
   }
