@@ -56,8 +56,8 @@
 
   async function openCache() {
     try {
-      if (!("caches" in window)) return null;
-      return await window.caches.open(CACHE_NAME);
+      if (!("caches" in globalThis)) return null;
+      return await globalThis.caches.open(CACHE_NAME);
     } catch (e) {
       return null;
     }
@@ -211,14 +211,22 @@
       : new Error("Supertonic 엔진을 열지 못했어요.");
   }
 
+  var progressListeners = new Set();
   function ensureSupertonic(onProgress) {
+    if (onProgress) progressListeners.add(onProgress);
     if (!enginePromise) {
-      enginePromise = loadEngine(onProgress).catch(function (error) {
+      enginePromise = loadEngine(function (progress) {
+        progressListeners.forEach(function (listener) {
+          try { listener(progress); } catch (e) {}
+        });
+      }).catch(function (error) {
         enginePromise = null;
         throw error;
       });
     }
-    return enginePromise;
+    return enginePromise.finally(function () {
+      if (onProgress) progressListeners.delete(onProgress);
+    });
   }
 
   async function loadVoiceStyle(engine, voiceId) {
@@ -307,7 +315,7 @@
   }
 
   /* 한 조각(최대 약 110자)을 합성해 44.1kHz 모노 파형을 돌려준다. */
-  async function synthesizeSupertonic(text, voiceId, speed) {
+  async function synthesizeInternal(text, voiceId, speed) {
     var engine = await ensureSupertonic();
     var ort = engine.ort;
     var style = await loadVoiceStyle(engine, voiceId);
@@ -393,6 +401,15 @@
     return { wav: new Float32Array(wav), sampleRate: engine.sampleRate };
   }
 
+  var synthChain = Promise.resolve();
+  function synthesizeSupertonic(text, voiceId, speed) {
+    var run = synthChain.then(function () {
+      return synthesizeInternal(text, voiceId, speed);
+    });
+    synthChain = run.catch(function () {});
+    return run;
+  }
+
   /* 파형을 WAV Blob으로 — audio 요소로 재생·일시정지·속도 조절을 한다. */
   function wavBlob(wav, sampleRate) {
     var buffer = new ArrayBuffer(44 + wav.length * 2);
@@ -421,13 +438,150 @@
     return new Blob([buffer], { type: "audio/wav" });
   }
 
+  /* -------------------------------------------------------------- */
+  /* 합성은 Web Worker에서 돌린다. 메인 스레드에서 WASM 추론을 돌리면
+     합성 내내 화면이 얼어 스크롤·탭·정지 버튼이 먹지 않는다.
+     이 파일 자체가 워커 스크립트이기도 하다(dual-mode): 워커로 뜨면
+     메시지 핸들러만 등록하고, 메인에서는 워커를 만들어 RPC로 부른다.
+     워커 생성/기동이 실패하면 기존 메인 스레드 경로로 폴백한다. */
+  var IS_WORKER =
+    typeof window === "undefined" &&
+    typeof self !== "undefined" &&
+    typeof self.postMessage === "function";
+
+  if (IS_WORKER) {
+    self.onmessage = function (event) {
+      var msg = event.data || {};
+      var id = msg.id;
+      var reply = function (payload, transfer) {
+        payload.id = id;
+        self.postMessage(payload, transfer || []);
+      };
+      if (msg.type === "ensure") {
+        ensureSupertonic(function (progress) {
+          reply({ type: "progress", progress: progress });
+        }).then(
+          function () { reply({ type: "result", ok: true }); },
+          function (error) {
+            reply({ type: "result", ok: false, error: String((error && error.message) || error) });
+          }
+        );
+      } else if (msg.type === "synthesize") {
+        synthesizeSupertonic(msg.text, msg.voiceId, msg.speed).then(
+          function (result) {
+            var wav = result.wav;
+            reply(
+              { type: "result", ok: true, wav: wav.buffer, sampleRate: result.sampleRate },
+              [wav.buffer]
+            );
+          },
+          function (error) {
+            reply({ type: "result", ok: false, error: String((error && error.message) || error) });
+          }
+        );
+      }
+    };
+    return;
+  }
+
+  var scriptUrl =
+    (document.currentScript && document.currentScript.src) || "supertonic.js";
+  var worker = null;
+  var workerBroken = false;
+  var workerResponded = false;
+  var rpcSeq = 0;
+  var rpcPending = new Map();
+
+  function getWorker() {
+    if (workerBroken || typeof Worker === "undefined") return null;
+    if (worker) return worker;
+    try {
+      worker = new Worker(scriptUrl, { type: "module" });
+    } catch (e) {
+      workerBroken = true;
+      return null;
+    }
+    worker.onmessage = function (event) {
+      workerResponded = true;
+      var msg = event.data || {};
+      var pending = rpcPending.get(msg.id);
+      if (!pending) return;
+      if (msg.type === "progress") {
+        if (pending.onProgress) {
+          try { pending.onProgress(msg.progress); } catch (e) {}
+        }
+        return;
+      }
+      rpcPending.delete(msg.id);
+      if (msg.ok) pending.resolve(msg);
+      else pending.reject(new Error(msg.error || "Supertonic 워커 오류"));
+    };
+    worker.onerror = function () {
+      /* 워커가 한 번도 응답하지 못하고 죽으면 기동 실패로 보고
+         메인 스레드 경로로 폴백한다. 응답한 뒤의 오류는 호출 쪽
+         타임아웃/브라우저 음성 폴백이 처리한다. */
+      var wasResponded = workerResponded;
+      try { worker.terminate(); } catch (e) {}
+      worker = null;
+      if (!wasResponded) workerBroken = true;
+      rpcPending.forEach(function (pending) {
+        pending.reject(new Error("worker-start-failed"));
+      });
+      rpcPending.clear();
+    };
+    return worker;
+  }
+
+  function workerCall(type, payload, onProgress) {
+    var w = getWorker();
+    if (!w) return Promise.reject(new Error("worker-unavailable"));
+    return new Promise(function (resolve, reject) {
+      var id = ++rpcSeq;
+      rpcPending.set(id, { resolve: resolve, reject: reject, onProgress: onProgress });
+      var msg = { id: id, type: type };
+      Object.keys(payload || {}).forEach(function (key) { msg[key] = payload[key]; });
+      try {
+        w.postMessage(msg);
+      } catch (e) {
+        rpcPending.delete(id);
+        reject(e);
+      }
+    });
+  }
+
+  function isWorkerStartFailure(error) {
+    return /worker-(unavailable|start-failed)/.test(String((error && error.message) || ""));
+  }
+
+  function ensureViaWorker(onProgress) {
+    return workerCall("ensure", {}, onProgress).then(
+      function () { return undefined; },
+      function (error) {
+        if (isWorkerStartFailure(error)) return ensureSupertonic(onProgress);
+        throw error;
+      }
+    );
+  }
+
+  function synthesizeViaWorker(text, voiceId, speed) {
+    return workerCall("synthesize", { text: text, voiceId: voiceId, speed: speed }).then(
+      function (msg) {
+        return { wav: new Float32Array(msg.wav), sampleRate: msg.sampleRate };
+      },
+      function (error) {
+        if (isWorkerStartFailure(error)) return synthesizeSupertonic(text, voiceId, speed);
+        throw error;
+      }
+    );
+  }
+
   window.Supertonic = {
     voices: SUPERTONIC_VOICES,
     totalBytes: SUPERTONIC_TOTAL_BYTES,
     totalMB: SUPERTONIC_TOTAL_MB,
     cached: supertonicCached,
-    ensure: ensureSupertonic,
-    synthesize: synthesizeSupertonic,
+    ensure: ensureViaWorker,
+    synthesize: synthesizeViaWorker,
     wavBlob: wavBlob,
   };
 })();

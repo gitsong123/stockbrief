@@ -55,6 +55,7 @@ let voiceAudioBusy=false;
 let voiceSynthRate=1;
 let voiceBaseRate=1;
 let voicePlayedCount=0;
+let voiceCurrentIndex=0; /* 지금 재생 중인 조각 번호(프리셋 변경 시 여기서 다시 읽음) */
 let voiceAudioUnlocked=false;
 let voiceStageTimer=null; /* 단계별 경과 시간 문구 갱신 타이머 */
 let voiceSupertonicSlow=false; /* 이 기기에서 타임아웃이 나면 다음 재생은 바로 브라우저 음성 */
@@ -226,12 +227,27 @@ function updateVoiceUI(){
  const sel=voiceEl('voicePreset');
  if(sel&&window.Supertonic&&!sel.options.length){
   sel.innerHTML=window.Supertonic.voices.map(v=>`<option value="${v.id}">${esc(v.label)}</option>`).join('');
-  sel.value=voicePreset;
  }
+ if(sel&&sel.options.length&&sel.value!==voicePreset)sel.value=voicePreset;
  const rates=voiceEl('voiceRates');
  if(rates)rates.innerHTML=VOICE_RATES.map(r=>`<button class="chip ${r===voiceRate?'active':''}" onclick="voiceRateChange(${r})">${r}x</button>`).join(' ');
 }
-function voicePresetChange(v){voicePreset=v;try{localStorage.setItem('dodam-voice-preset',v);}catch{}}
+function voicePresetChange(v){
+ const changed=v!==voicePreset;
+ voicePreset=v;try{localStorage.setItem('dodam-voice-preset',v);}catch{}
+ if(!changed)return;
+ if(voiceEngine==='supertonic'&&(voiceState==='playing'||voiceState==='paused'||voiceState==='loading')){
+  /* 이미 합성된 큐는 옛 음성이라, 큐를 비우고 현재 조각부터
+     새 음성으로 다시 합성해 바로 반영한다. */
+  const from=voiceCurrentIndex||0;
+  if(voiceAudio){voiceAudio.pause();voiceAudio.removeAttribute('src');voiceAudio.load();}
+  voiceAudioBusy=false;clearVoiceQueue();
+  setVoiceStatus('음성을 바꿨어요. 새 음성으로 이어서 읽어요.');
+  startSupertonicVoice(from);
+ }else{
+  setVoiceStatus('음성을 바꿨어요. 다음 재생부터 새 음성으로 읽어요.');
+ }
+}
 function voiceRateChange(r){
  voiceRate=r;try{localStorage.setItem('dodam-voice-rate',String(r));}catch{}
  if(voiceAudio&&voiceEngine==='supertonic'){voiceAudio.preservesPitch=true;voiceAudio.playbackRate=r/voiceBaseRate;}
@@ -317,6 +333,7 @@ function playNextVoiceChunk(session){
   return;
  }
  voiceAudioBusy=true;
+ if(typeof next.index==='number')voiceCurrentIndex=next.index;
  audio.src=next.url;
  audio.preservesPitch=true;
  audio.playbackRate=voiceRate/voiceBaseRate;
@@ -342,10 +359,10 @@ function playNextVoiceChunk(session){
   updateVoiceUI();
  });
 }
-async function startSupertonicVoice(){
+async function startSupertonicVoice(startIndex){
  voiceEngine='supertonic';
  const session=++voiceSession;
- voiceSynthDone=false;voiceBaseRate=voiceRate;voiceSynthRate=voiceRate*0.95;voicePlayedCount=0;clearVoiceQueue();
+ voiceSynthDone=false;voiceBaseRate=voiceRate;voiceSynthRate=voiceRate*0.95;voicePlayedCount=0;voiceCurrentIndex=startIndex||0;clearVoiceQueue();
  voiceState='loading';updateVoiceUI();
  const prog=voiceEl('voiceProgress'),fill=voiceEl('voiceBarFill'),ptext=voiceEl('voiceProgressText');
  let downloadPct=0,downloadMB=0,enginePhase=voiceModelCached?'prepare':'download';
@@ -381,7 +398,9 @@ async function startSupertonicVoice(){
   if(voiceSession!==session)return;
   voiceModelCached=true;
   if(prog)prog.hidden=true;
-  const chunks=voiceChunksWithPause();
+  const allChunks=voiceChunksWithPause();
+  const offset=Math.min(startIndex||0,Math.max(0,allChunks.length-1));
+  const chunks=allChunks.slice(offset);
   if(!chunks.length){voiceState='idle';updateVoiceUI();return;}
   let started=false;
   for(let i=0;i<chunks.length;i++){
@@ -404,12 +423,12 @@ async function startSupertonicVoice(){
     /* 이미 재생이 시작됐으면 큐에 남은 조각까지 틀고,
        이 조각부터 브라우저 음성으로 이어 읽는다. */
     voiceSupertonicSlow=true;
-    voiceFallbackFrom=i;
+    voiceFallbackFrom=offset+i;
     break;
    }
    const {wav,sampleRate}=synthResult;
    if(voiceSession!==session)return;
-   voiceQueue.push({url:URL.createObjectURL(window.Supertonic.wavBlob(trimWavSilence(wav,sampleRate),sampleRate)),pauseAfter:chunks[i].pauseAfter});
+   voiceQueue.push({url:URL.createObjectURL(window.Supertonic.wavBlob(trimWavSilence(wav,sampleRate),sampleRate)),pauseAfter:chunks[i].pauseAfter,index:offset+i});
    if(!started){started=true;voiceState='playing';updateVoiceUI();playNextVoiceChunk(session);}
    else if(!voiceAudioBusy&&voiceState==='playing')playNextVoiceChunk(session);
   }
