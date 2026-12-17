@@ -15,7 +15,7 @@ function render(){
  document.getElementById('tab-briefing').innerHTML=`<div class="card"><h2>브리핑 — 채널별 상세</h2><div class="row">${DATA.channels.map(c=>`<button class="chip ${c.id===selected?'active':''}" onclick="selectChannel('${c.id}')">${esc(c.name)}</button>`).join('')}</div></div>`+DATA.briefings.filter(b=>!selected||b.channelId===selected).map(b=>`<div class="card"><span class="tag">${esc(b.channelName)} · ${esc(b.stance)}</span><h2>${esc(b.headline)}</h2><h3>요약</h3><ul>${list(b.summary)}</ul><h3>투자전략</h3><ul>${list(b.strategy)}</ul><h3>오늘 볼 것</h3><ul>${list(b.watchList)}</ul><h3>리스크</h3><ul>${list(b.risks)}</ul><h3>확인 필요</h3><ul>${list(b.confirmationNeeded)}</ul></div>`).join('')+`<div class="card"><h3>유튜브 채널 추가</h3><input id="chName" placeholder="채널 이름"><input id="chHandle" placeholder="핸들 (@...)"><input id="chId" placeholder="채널 ID (UC...)"><button class="primary" onclick="addChannel()">유튜브 채널 추가</button><p>이식용 버전은 브라우저에 저장됩니다. 자동 수집·전사는 백엔드 연결이 필요합니다.</p></div>`;
  document.getElementById('tab-videos').innerHTML=`<div class="card"><h2>영상</h2><input id="q" placeholder="영상 제목 검색" oninput="renderVideos()"><div id="videoList"></div></div>`;
  renderVideos();
- document.getElementById('tab-archive').innerHTML=`<div class="card"><h2>자료실</h2><p>주요 종목분석·리포트·시황 자료를 모아둔 게시판</p><div class="row">${['전체','일간 투자전략','종목분석','리포트','시황','지표'].map(c=>`<button class="chip" onclick="filterBoard('${c}')">${c}</button>`).join('')}</div><input id="boardQ" placeholder="자료 검색 (종목·키워드)" oninput="renderBoard()"><div id="boardList"></div><p>시장 지표: <a href="https://finance.naver.com/" target="_blank" rel="noreferrer">네이버 금융</a> · <a href="data.json" target="_blank" rel="noreferrer">data.json</a></p></div>`;renderBoard();if(typeof updateVoiceUI==='function')updateVoiceUI();
+ document.getElementById('tab-archive').innerHTML=`<div class="card"><h2>자료실</h2><p>주요 종목분석·리포트·시황 자료를 모아둔 게시판</p><div class="row">${['전체','일간 투자전략','종목분석','리포트','시황','지표'].map(c=>`<button class="chip" onclick="filterBoard('${c}')">${c}</button>`).join('')}</div><input id="boardQ" placeholder="자료 검색 (종목·키워드)" oninput="renderBoard()"><div id="boardList"></div><p>시장 지표: <a href="https://finance.naver.com/" target="_blank" rel="noreferrer">네이버 금융</a> · <a href="data.json" target="_blank" rel="noreferrer">data.json</a></p></div>`;renderBoard();renderChesley();if(typeof updateVoiceUI==='function')updateVoiceUI();
 }
 function renderVideos(){const q=(document.getElementById('q')?.value||'').toLowerCase();const vs=DATA.videos.filter(v=>!q||v.title.toLowerCase().includes(q)).slice(0,30);document.getElementById('videoList').innerHTML=vs.map(v=>`<p><b>${esc(v.channelName)}</b> — ${esc(v.title)}<br><a href="https://www.youtube.com/watch?v=${esc(v.id)}" target="_blank" rel="noreferrer">유튜브에서 보기</a></p>`).join('')||'<p>검색 결과가 없습니다.</p>';}
 function selectChannel(id){selected=id;render();show('briefing');}
@@ -39,6 +39,38 @@ function renderBoard(){
  const q=(document.getElementById('boardQ')?.value||'').toLowerCase();
  const posts=boardPosts().filter(p=>(boardCat==='전체'||p.cat===boardCat)&&(!q||(p.title+p.summary+p.src).toLowerCase().includes(q)));
  el.innerHTML=posts.length?posts.map(p=>`<div style="border-top:1px solid #ddd;padding:12px 0"><span class="tag">${esc(p.cat)}</span> <small>${esc(p.date)} · ${esc(p.src)}</small><p style="margin:6px 0"><b>${p.link?`<a href="${esc(p.link)}" target="_blank" rel="noreferrer">${esc(p.title)}</a>`:esc(p.title)}</b></p><p style="margin:0">${esc(p.summary)}</p></div>`).join(''):'<p>자료가 없습니다.</p>';
+}
+
+/* ---------------- 체슬리 모닝브리프 미국 특징주 ---------------- */
+let chesleyDate=null;
+const CHESLEY_DIRECTIONS=['상승','하락','혼조','관심'];
+function selectChesleyDate(date){chesleyDate=date;renderChesley();}
+function chesleyStockCard(st){
+ const rows=[];
+ if(st.move)rows.push(`수치: ${st.move}`);
+ if(st.reason)rows.push(`이유: ${st.reason}`);
+ if(st.view)rows.push(`체슬리 관점: ${st.view}`);
+ if(st.watch)rows.push(`확인할 것: ${st.watch}`);
+ return `<div class="card chesley-stock"><span class="tag dir-${esc(st.direction||'관심')}">${esc(st.direction||'관심')}</span> <b>${esc(st.name||'')}${st.ticker?` (${esc(st.ticker)})`:''}</b>${rows.length?`<ul>${list(rows)}</ul>`:''}</div>`;
+}
+function renderChesley(){
+ const el=document.getElementById('tab-chesley');if(!el)return;
+ const data=DATA.chesleyUsStocks||{};
+ const records=Array.isArray(data.records)?data.records:[];
+ if(!records.length){el.innerHTML=`<div class="card"><h2>체슬리 모닝브리프 미국 특징주</h2><p>아직 정리된 특징주 기록이 없습니다. 매일 아침 모닝브리프가 올라오면 자동으로 정리됩니다.</p></div>`;return;}
+ if(!chesleyDate||!records.some(r=>r.date===chesleyDate))chesleyDate=records[0].date;
+ const rec=records.find(r=>r.date===chesleyDate)||records[0];
+ const chips=records.map(r=>`<button class="chip ${r.date===chesleyDate?'active':''}" onclick="selectChesleyDate('${esc(r.date)}')">${esc(r.date)}${r.isToday?' (오늘)':''}</button>`).join('');
+ const groups=CHESLEY_DIRECTIONS.map(dir=>{
+  const stocks=(rec.stocks||[]).filter(st=>(st.direction||'관심')===dir);
+  if(!stocks.length)return '';
+  return `<h3 class="chesley-dir">${dir} ${stocks.length}종목</h3>`+stocks.map(chesleyStockCard).join('');
+ }).join('');
+ const others=(rec.stocks||[]).filter(st=>!CHESLEY_DIRECTIONS.includes(st.direction||'관심'));
+ el.innerHTML=`<div class="card"><span class="tag">체슬리TV 모닝브리프 · ${esc(rec.date)}${rec.sourceLevel?` · ${esc(rec.sourceLevel)}`:''}</span><h2>${esc(rec.headline||'미국 특징주')}</h2><div class="row">${chips}</div><h3>미국 시장 흐름</h3><ul>${list(rec.overview)}</ul>${rec.videoId?`<p>근거 영상: <a href="https://www.youtube.com/watch?v=${esc(rec.videoId)}" target="_blank" rel="noreferrer">${esc(rec.videoTitle||'유튜브에서 보기')}</a></p>`:''}</div>`
+  +groups
+  +(others.length?`<h3 class="chesley-dir">기타 ${others.length}종목</h3>`+others.map(chesleyStockCard).join(''):'')
+  +((rec.confirmationNeeded||[]).length?`<div class="card"><h3>확인 필요</h3><ul>${list(rec.confirmationNeeded)}</ul></div>`:'');
 }
 
 /* ---------------- 음성 브리핑: Supertonic-3 우선, 브라우저 음성 폴백 ---------------- */

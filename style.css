@@ -11,3 +11,13 @@ html[data-theme="dark"] a{color:#8ab4f8}
 .voicebox{margin:10px 0}.voice-main{flex:1;width:auto}.voice-opts{align-items:center;margin-top:8px}.voice-opts select{width:auto;padding:8px;margin:0}.voice-status{color:#666;font-size:13px;min-height:18px}.voice-bar{height:8px;background:#e3e3e3;border-radius:999px;overflow:hidden;margin-top:8px}#voiceBarFill{height:100%;width:0;background:#c0392b;transition:width .2s}
 html[data-theme="dark"] .voice-status{color:#aaa}
 html[data-theme="dark"] .voice-bar{background:#333}
+.chesley-dir{margin:18px 4px 4px;font-size:15px}
+.chesley-stock{margin:8px 0}
+.tag.dir-상승{background:#fdecea;color:#c0392b}
+.tag.dir-하락{background:#e8f0fe;color:#1a5fb4}
+.tag.dir-혼조{background:#fff4e0;color:#9a6700}
+.tag.dir-관심{background:#eee;color:#555}
+html[data-theme="dark"] .tag.dir-상승{background:#4a2320;color:#ff9d94}
+html[data-theme="dark"] .tag.dir-하락{background:#1d3350;color:#8ab4f8}
+html[data-theme="dark"] .tag.dir-혼조{background:#4a3a14;color:#ffd479}
+html[data-theme="dark"] .tag.dir-관심{background:#333;color:#ccc}
